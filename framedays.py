@@ -1,7 +1,4 @@
-"""FrameDays: a small desktop app for syncing exam and task dates to Google Calendar."""
-
 from __future__ import annotations
-
 import calendar
 import tkinter as tk
 from tkinter import font as tkfont
@@ -22,9 +19,17 @@ APP_NAME = "FrameDays"
 WINDOW_TITLE = "FrameDays"
 CALENDAR_TIMEZONE = "Asia/Kolkata"
 OAUTH_SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
+FORMAT_PROMPT = (
+    "Convert the schedule I provide into FrameDays events. Output only one code block "
+    "with one event per line, no header, and exactly five pipe-separated fields in this order:\n"
+    "Subject | YYYY-MM-DD | Start HH:MM | End HH:MM | Portions\n"
+    "Use 24-hour time. The end must be later than the start on the same date. "
+    'Fill all five fields. Use "General" if portions are not listed.'
+)
+COPY_PROMPT_HINT = "copies a prompt which will convert data into format that is acceptable for this app"
 PLACEHOLDER = (
-    "Subject | YYYY-MM-DD | HH:MM | HH:MM | Portions\n"
-    "Example: Mathematics | 2026-12-15 | 09:00 | 12:00 | Chapters 1-4"
+    "Subject | YY:MM:DAY | From HH:MIN | To HH:MM | Texts\n"
+    "Example: Maths IA | 2026-12-15 | 09:00 | 12:00 | Chapters 1-4 Scary!"
 )
 
 PAGE = "#1b1b1f"
@@ -35,17 +40,22 @@ INK = "#edf0f4"
 MUTED = "#b9bec7"
 BLUE = "#a8c7fa"
 BLUE_INK = "#062e60"
-EVENT_COLORS = {
-    None: "#a8c7fa", "1": "#a4bdfc", "2": "#7ae7bf", "3": "#dbadff",
-    "4": "#ffb3b6", "5": "#fbd75b", "6": "#ffb878", "7": "#46d6db",
-    "8": "#c1c3c7", "9": "#87a5ff", "10": "#6bc695", "11": "#ff9185",
+UI_FONT = "Segoe UI Semibold"
+# Each choice carries its preview colour and the Google Calendar event colour ID.
+COLOUR_GROUPS = {
+    "Primary colours": {
+        "Red": ("#ff8181", "11"), "Light Blue": ("#85d5fc", "7"),
+        "Green": ("#6bc695", "10"), "Yellow": ("#fbd75b", "5"),
+        "Pale White": ("#f1f2ef", "8"),
+    },
+    "More colours": {
+        "Lavender": ("#a4bdfc", "1"), "Sage": ("#7ae7bf", "2"),
+        "Grape": ("#dbadff", "3"), "Flamingo": ("#ffb3b6", "4"),
+        "Tangerine": ("#ffb878", "6"), "Blueberry": ("#87a5ff", "9"),
+        "Default": (BLUE, None),
+    },
 }
-
-COLOR_OPTIONS = {
-    "Default": None, "Lavender": "1", "Sage": "2", "Grape": "3", "Flamingo": "4",
-    "Banana": "5", "Tangerine": "6", "Peacock": "7", "Graphite": "8",
-    "Blueberry": "9", "Basil": "10", "Tomato": "11",
-}
+COLOR_OPTIONS = {name: option for choices in COLOUR_GROUPS.values() for name, option in choices.items()}
 
 REMINDER_OPTIONS = {
     "None": None,
@@ -122,7 +132,7 @@ def validate_tasks(text: str) -> tuple[list[ExamTask], list[tuple[int, str]]]:
         if not subject:
             line_errors.append("subject is required")
         if not portions:
-            line_errors.append("portions are required")
+            line_errors.append("some texts are required")
 
         parsed_date = None
         try:
@@ -291,7 +301,7 @@ class FrameDaysApp(ctk.CTk):
         self.calendar = tk.Canvas(planner, background=SURFACE, highlightthickness=0, width=1, height=1)
         self.calendar.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 4))
         self.calendar.bind("<Configure>", self._queue_resize)
-        self.chip_font = tkfont.Font(self, family="Segoe UI", size=9)
+        self.chip_font = tkfont.Font(self, family=UI_FONT, size=10)
         self.month_summary = self._label(planner, "", 12, MUTED)
         self.month_summary.grid(row=3, column=0, sticky="w", padx=20, pady=(0, 12))
 
@@ -302,9 +312,21 @@ class FrameDaysApp(ctk.CTk):
         editor.grid_rowconfigure(3, weight=1)
         self._label(editor, "Create events", 23).grid(row=0, column=0, sticky="w", padx=20, pady=(17, 2))
         self._label(editor, "Primary calendar   ·   Asia/Kolkata", 13, BLUE).grid(row=1, column=0, sticky="w", padx=20)
-        self._label(editor, "Paste one event per line", 13, MUTED).grid(row=2, column=0, sticky="w", padx=20, pady=(12, 4))
+        instructions = ctk.CTkFrame(editor, fg_color="transparent")
+        instructions.grid(row=2, column=0, sticky="ew", padx=18, pady=(12, 4))
+        instructions.grid_columnconfigure(0, weight=1)
+        self._label(instructions, "Paste one event per line", 13, MUTED).grid(row=0, column=0, sticky="w")
+        self.copy_button = tk.Button(instructions, text="Copy prompt", command=self._copy_prompt,
+            font=(UI_FONT, 9), foreground=BLUE, background=FIELD, activeforeground=INK,
+            activebackground=LINE, relief="flat", borderwidth=0, padx=9, pady=3, cursor="hand2")
+        self.copy_button.grid(row=0, column=1, sticky="e")
+        self.copy_tip = None
+        self.copy_tip_timer = None
+        self.copy_button.bind("<Enter>", self._schedule_copy_hint)
+        self.copy_button.bind("<Leave>", self._hide_copy_hint)
+        self.copy_button.bind("<Unmap>", self._hide_copy_hint)
         self.input_box = ctk.CTkTextbox(editor, fg_color=FIELD, text_color=MUTED, corner_radius=12,
-                                       border_width=1, border_color=LINE, font=("Consolas", 13), wrap="word")
+                                       border_width=1, border_color=LINE, font=("Consolas", 14, "bold"), wrap="word")
         self.input_box.grid(row=3, column=0, sticky="nsew", padx=16, pady=(0, 8))
         self.input_box.insert("1.0", PLACEHOLDER)
         self.input_box.bind("<FocusIn>", self._clear_placeholder)
@@ -314,23 +336,26 @@ class FrameDaysApp(ctk.CTk):
         self.input_box.bind("<<Modified>>", self._on_input_change)
 
         self._label(editor, "Event color", 13, MUTED).grid(row=4, column=0, sticky="w", padx=20)
-        self.color_name = tk.StringVar(value="Tomato")
+        self.color_name = tk.StringVar(value="Red")
         self.color_menu = tk.Menubutton(editor, textvariable=self.color_name, compound="left",
             anchor="w", padx=12, pady=6, bg=FIELD, fg=INK, activebackground=LINE,
-            activeforeground=INK, relief="flat", font=("Segoe UI", 10), takefocus=True)
-        colors = tk.Menu(self.color_menu, tearoff=False, bg=FIELD, fg=INK,
-                         activebackground=LINE, activeforeground=INK)
+            activeforeground=INK, relief="flat", font=(UI_FONT, 11), takefocus=True)
+        style = dict(tearoff=False, bg=FIELD, fg=INK, activebackground=LINE,
+                     activeforeground=INK, font=(UI_FONT, 11))
+        colors = tk.Menu(self.color_menu, **style)
         self.color_menu.configure(menu=colors)
         from PIL import Image, ImageDraw, ImageTk
         self.swatches = {}
-        for name, color_id in COLOR_OPTIONS.items():
-            # Transparent trailing pixels separate the swatch from its label.
-            dot = Image.new("RGBA", (24, 18))
-            ImageDraw.Draw(dot).ellipse((1, 2, 15, 16), outline=EVENT_COLORS[color_id],
-                                        width=2, fill=EVENT_COLORS[color_id] if color_id else None)
-            self.swatches[name] = ImageTk.PhotoImage(dot, master=self)
-            colors.add_command(label=name, image=self.swatches[name], compound="left",
-                               command=lambda choice=name: self._choose_color(choice))
+        for group, choices in COLOUR_GROUPS.items():
+            submenu = tk.Menu(colors, **style)
+            colors.add_cascade(label=group, menu=submenu)
+            for name, (swatch, color_id) in choices.items():
+                dot = Image.new("RGBA", (24, 18))
+                ImageDraw.Draw(dot).ellipse((1, 2, 15, 16), outline=swatch,
+                                            width=2, fill=swatch if color_id else None)
+                self.swatches[name] = ImageTk.PhotoImage(dot, master=self)
+                submenu.add_command(label=name, image=self.swatches[name], compound="left",
+                                    command=lambda choice=name: self._choose_color(choice))
         self.color_menu.configure(image=self.swatches[self.color_name.get()])
         self.color_menu.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 9))
         reminders = ctk.CTkFrame(editor, fg_color="transparent")
@@ -345,38 +370,40 @@ class FrameDaysApp(ctk.CTk):
         self.auto_close_var = ctk.BooleanVar(value=False)
         self.auto_close_checkbox = ctk.CTkCheckBox(editor, text="Close app automatically after syncing",
             variable=self.auto_close_var, text_color=INK, fg_color=BLUE, checkmark_color=BLUE_INK,
-            font=("Segoe UI", 13), checkbox_width=18, checkbox_height=18)
+            font=(UI_FONT, 13), checkbox_width=18, checkbox_height=18)
         self.auto_close_checkbox.grid(row=7, column=0, sticky="w", padx=20, pady=(16, 10))
         self.sync_button = ctk.CTkButton(editor, text="Sync to Google Calendar", command=self.sync_tasks,
             fg_color=BLUE, hover_color="#c3d9ff", text_color=BLUE_INK, corner_radius=22,
             height=42, font=("Segoe UI", 14, "bold"))
         self.sync_button.grid(row=8, column=0, sticky="ew", padx=18, pady=(0, 16))
         self.status_label = ctk.CTkLabel(self, text="Ready to sync", text_color=MUTED,
-            anchor="w", justify="left", wraplength=830, font=("Segoe UI", 12))
+            anchor="w", justify="left", wraplength=830, font=(UI_FONT, 13))
         self.status_label.grid(row=2, column=0, sticky="ew", padx=25, pady=(0, 6))
         self._draw_month()
 
     @staticmethod
     def _label(parent, text, size, color=INK):
-        return ctk.CTkLabel(parent, text=text, text_color=color, font=("Segoe UI", size))
+        return ctk.CTkLabel(parent, text=text, text_color=color, font=("Segoe UI", size, "bold") if size >= 20 else (UI_FONT, size + 1))
 
     @staticmethod
     def _button(parent, text, command, width):
-        return ctk.CTkButton(parent, text=text, command=command, width=width, height=34,
+        return ctk.CTkButton(parent, text=text, command=command, width=width, height=34, font=(UI_FONT, 14),
                              fg_color=FIELD, hover_color=LINE, text_color=INK, corner_radius=17)
 
     @staticmethod
     def _menu(parent, options, default):
         menu = ctk.CTkOptionMenu(parent, values=list(options), width=90, height=33,
             fg_color=FIELD, button_color=FIELD, button_hover_color=LINE, text_color=INK,
-            dropdown_fg_color=FIELD, dropdown_hover_color=LINE, dynamic_resizing=False)
+            dropdown_fg_color=FIELD, dropdown_hover_color=LINE, font=(UI_FONT, 13), dropdown_font=(UI_FONT, 13), dynamic_resizing=False)
         menu.set(default)
         return menu
 
     def _choose_color(self, name):
         self.color_name.set(name)
         self.color_menu.configure(image=self.swatches[name])
-        self.calendar.itemconfigure("event_chip", fill=EVENT_COLORS[COLOR_OPTIONS[name]])
+        self.calendar.itemconfigure("event_chip", fill=COLOR_OPTIONS[name][0])
+        message = "Pale White syncs as Graphite in Google Calendar." if name == "Pale White" else f"Event colour set to {name}."
+        self._set_status(message)
 
     def _show_month(self, day):
         self.month = day.replace(day=1)
@@ -436,9 +463,9 @@ class FrameDaysApp(ctk.CTk):
         weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(self.month.year, self.month.month)
         row = (height - 29) / len(weeks)
         today = date.today()
-        accent = EVENT_COLORS[COLOR_OPTIONS[self.color_name.get()]]
+        accent = COLOR_OPTIONS[self.color_name.get()][0]
         for x, label in enumerate(("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")):
-            canvas.create_text((x + .5) * col, 12, text=label, fill=MUTED, font=("Segoe UI", 8))
+            canvas.create_text((x + .5) * col, 12, text=label, fill=MUTED, font=(UI_FONT, 9))
             canvas.create_line(x * col, 28, x * col, height, fill=LINE)
         for y in range(len(weeks) + 1):
             top = 28 + y * row
@@ -453,7 +480,7 @@ class FrameDaysApp(ctk.CTk):
                 if is_today:
                     canvas.create_oval(center-12, top+4, center+12, top+28, fill=BLUE, outline="")
                 canvas.create_text(center, top+16, text=str(day), fill=BLUE_INK if is_today else INK,
-                                   font=("Segoe UI", 10))
+                                   font=(UI_FONT, 11))
                 items = self.preview_by_date.get(current.isoformat(), [])
                 for i, task in enumerate(items):
                     chip_y = top + 31 + i * 21
@@ -493,6 +520,43 @@ class FrameDaysApp(ctk.CTk):
     def _clear_line_highlights(self, _event=None) -> None:
         if not self.placeholder_active:
             self.input_box._textbox.tag_remove("invalid_line", "1.0", "end")
+
+    def _schedule_copy_hint(self, _event):
+        self._hide_copy_hint()
+        self.copy_tip_timer = self.after(400, self._show_copy_hint)
+
+    def _show_copy_hint(self):
+        self.copy_tip_timer = None
+        button = self.copy_button
+        tip = self.copy_tip = tk.Toplevel(self)
+        tip.withdraw()
+        tip.overrideredirect(True)
+        tip.transient(self)
+        tk.Label(tip, text=COPY_PROMPT_HINT, wraplength=280, justify="left", padx=10, pady=6,
+                 background=FIELD, foreground=INK, font=(UI_FONT, 10)).pack()
+        tip.update_idletasks()
+        x = button.winfo_rootx() + button.winfo_width() - tip.winfo_reqwidth()
+        y = button.winfo_rooty() + button.winfo_height() + 4
+        tip.geometry(f"{x:+d}{y:+d}")
+        tip.deiconify()
+
+    def _hide_copy_hint(self, _event=None):
+        if self.copy_tip_timer is not None:
+            self.after_cancel(self.copy_tip_timer)
+            self.copy_tip_timer = None
+        if self.copy_tip is not None:
+            self.copy_tip.destroy()
+            self.copy_tip = None
+
+    def _copy_prompt(self):
+        self._hide_copy_hint()
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(FORMAT_PROMPT)
+        except tk.TclError:
+            self._set_status("Clipboard unavailable. Try Copy prompt again.", "#ff9099")
+            return
+        self._set_status("Formatting prompt copied.")
 
     def _set_status(self, message: str, color: str = "#93a0b4") -> None:
         self.status_label.configure(text=message, text_color=color)
@@ -538,7 +602,7 @@ class FrameDaysApp(ctk.CTk):
             return
 
         selected_color = self.color_name.get()
-        color_id = COLOR_OPTIONS[selected_color]
+        _, color_id = COLOR_OPTIONS[selected_color]
         color_label = selected_color
         reminder_labels = [self.primary_reminder.get(), self.secondary_reminder.get()]
         reminder_minutes = []
@@ -698,7 +762,7 @@ class FrameDaysApp(ctk.CTk):
             border_color=LINE,
             fg_color=FIELD,
             text_color="#dce4f1",
-            font=ctk.CTkFont(family="Consolas", size=12),
+            font=ctk.CTkFont(family="Consolas", size=13, weight="bold"),
             wrap="word",
         )
         history_text.grid(row=1, column=0, sticky="nsew", padx=22, pady=14)
